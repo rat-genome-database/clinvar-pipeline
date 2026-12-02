@@ -138,7 +138,7 @@ public class TermNameMatcher implements ClinVarModule {
            &&  !dao.isDescendantOf(acc2, acc1);
     }
 
-    String normalizeTerm(String term) {
+    static String normalizeTerm(String term) {
         // arg validation check
         if( term == null ) {
             return "";

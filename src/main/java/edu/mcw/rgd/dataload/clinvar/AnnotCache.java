@@ -28,6 +28,55 @@ public class AnnotCache {
         return new TreeSet<>(Arrays.asList(separator.split(value)));
     }
 
+    /**
+     * add the pieces of a NOTES field to a map keyed by the normalized piece (TermNameMatcher.normalizeTerm),
+     * so pieces differing only by case, punctuation or word order -- like ClinVar condition names
+     * 'TYPE A, 10' / 'type A, 10' / 'type a, 10' -- are kept only once
+     */
+    private static void addNotes( Map<String, String> notesByNormalizedText, String notes ) {
+        if( notes==null ) {
+            return;
+        }
+        for( String note: NOTES_SEPARATOR.split(notes) ) {
+            notesByNormalizedText.merge(TermNameMatcher.normalizeTerm(note), note, AnnotCache::pickPreferredNote);
+        }
+    }
+
+    /**
+     * of two equivalent notes pick one by a fixed rule, independent of the order the annotations arrive
+     * (otherwise the merged NOTES would differ between runs, causing needless annotation updates):
+     * prefer the note whose condition name is not ALL CAPS, then the alphabetically first one
+     */
+    static String pickPreferredNote( String note1, String note2 ) {
+        boolean allCaps1 = isAllCaps(getConditionText(note1));
+        boolean allCaps2 = isAllCaps(getConditionText(note2));
+        if( allCaps1 != allCaps2 ) {
+            return allCaps1 ? note2 : note1;
+        }
+        return note1.compareTo(note2) <= 0 ? note1 : note2;
+    }
+
+    /** 'ClinVar Annotator: match by term: Xyz' -> 'Xyz'; 'ClinVar Annotator: match by synonym: Xyz' -> 'Xyz' */
+    static String getConditionText( String note ) {
+        String text = note;
+        String prefix = "ClinVar Annotator: match by ";
+        if( text.startsWith(prefix) ) {
+            text = text.substring(prefix.length());
+        }
+        if( text.startsWith("term: ") ) {
+            return text.substring(6);
+        }
+        if( text.startsWith("synonym: ") ) {
+            return text.substring(9);
+        }
+        return text;
+    }
+
+    /** true if the text has letters and all of them are upper case */
+    static boolean isAllCaps( String text ) {
+        return text.equals(text.toUpperCase()) && !text.equals(text.toLowerCase());
+    }
+
     private AtomicInteger insertedAnnots = new AtomicInteger(0);
     // we store them in a map to avoid multiple updates
     private ConcurrentHashMap<Integer, Object> upToDateFullAnnotKeys = new ConcurrentHashMap<Integer, Object>();
@@ -111,7 +160,7 @@ public class AnnotCache {
         // pieces gathered per merge key; an entry appears only once a key has been seen twice, so a
         // key seen once keeps its original XREF_SOURCE and NOTES untouched, exactly as before
         Map<String, Set<String>> xrefsByKey = new HashMap<>();
-        Map<String, Set<String>> notesByKey = new HashMap<>();
+        Map<String, Map<String, String>> notesByKey = new HashMap<>();
 
         for( Annotation a: incomingAnnots ) {
             String key = getMergeKey(a);
@@ -127,12 +176,13 @@ public class AnnotCache {
                 }
                 xrefs.addAll(splitToSet(a.getXrefSource(), FIELD_SEPARATOR));
 
-                Set<String> notes = notesByKey.get(key);
+                Map<String, String> notes = notesByKey.get(key);
                 if( notes==null ) {
-                    notes = splitToSet(mergedA.getNotes(), NOTES_SEPARATOR);
+                    notes = new HashMap<>();
+                    addNotes(notes, mergedA.getNotes());
                     notesByKey.put(key, notes);
                 }
-                notes.addAll(splitToSet(a.getNotes(), NOTES_SEPARATOR));
+                addNotes(notes, a.getNotes());
             }
         }
 
@@ -140,8 +190,8 @@ public class AnnotCache {
         for( Map.Entry<String, Set<String>> entry: xrefsByKey.entrySet() ) {
             mergedAnnots.get(entry.getKey()).setXrefSource(Utils.concatenate(entry.getValue(), "|"));
         }
-        for( Map.Entry<String, Set<String>> entry: notesByKey.entrySet() ) {
-            mergedAnnots.get(entry.getKey()).setNotes(Utils.concatenate(entry.getValue(), " | "));
+        for( Map.Entry<String, Map<String, String>> entry: notesByKey.entrySet() ) {
+            mergedAnnots.get(entry.getKey()).setNotes(Utils.concatenate(new TreeSet<>(entry.getValue().values()), " | "));
         }
 
         List<Annotation> mergedAnnotList = new ArrayList<>(mergedAnnots.values());
@@ -194,7 +244,7 @@ public class AnnotCache {
 
         Map<String, Annotation> mergedAnnots = new HashMap<>();
         Map<String, Set<String>> withInfosByKey = new HashMap<>();
-        Map<String, Set<String>> notesByKey = new HashMap<>();
+        Map<String, Map<String, String>> notesByKey = new HashMap<>();
 
         for( Annotation a: annots ) {
             String key = getMergeKey2(a);
@@ -210,20 +260,21 @@ public class AnnotCache {
                 }
                 withInfos.addAll(splitToSet(a.getWithInfo(), FIELD_SEPARATOR));
 
-                Set<String> notes = notesByKey.get(key);
+                Map<String, String> notes = notesByKey.get(key);
                 if( notes==null ) {
-                    notes = splitToSet(mergedA.getNotes(), NOTES_SEPARATOR);
+                    notes = new HashMap<>();
+                    addNotes(notes, mergedA.getNotes());
                     notesByKey.put(key, notes);
                 }
-                notes.addAll(splitToSet(a.getNotes(), NOTES_SEPARATOR));
+                addNotes(notes, a.getNotes());
             }
         }
 
         for( Map.Entry<String, Set<String>> entry: withInfosByKey.entrySet() ) {
             mergedAnnots.get(entry.getKey()).setWithInfo(Utils.concatenate(entry.getValue(), "|"));
         }
-        for( Map.Entry<String, Set<String>> entry: notesByKey.entrySet() ) {
-            mergedAnnots.get(entry.getKey()).setNotes(Utils.concatenate(entry.getValue(), " | "));
+        for( Map.Entry<String, Map<String, String>> entry: notesByKey.entrySet() ) {
+            mergedAnnots.get(entry.getKey()).setNotes(Utils.concatenate(new TreeSet<>(entry.getValue().values()), " | "));
         }
 
         List<Annotation> mergedAnnotList = new ArrayList<>(mergedAnnots.values());

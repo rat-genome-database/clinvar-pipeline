@@ -125,6 +125,9 @@ public class AnnotCache {
                         logUpdated.debug(msg);
 
                         a.setKey(fullAnnotKey);
+                        // updateAnnotation() writes LAST_MODIFIED_DATE from the object: an incoming annot has none, and NULL
+                        // would hide the row from the stale-annotation delete (LAST_MODIFIED_DATE < pipeline start) forever
+                        a.setLastModifiedDate(new Date());
                         dao.updateAnnotation(a);
                         updatedFullAnnotKeys.put(fullAnnotKey, 0);
                     } else {

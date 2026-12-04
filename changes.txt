@@ -2,6 +2,7 @@ Dec 2, 2026
   annotator: merged NOTES keep one copy of condition names differing only by case, punctuation or word order
     (e.g. "TYPE A, 10" / "type A, 10" / "type a, 10"); the kept spelling is picked by a fixed rule (not ALL CAPS, then alphabetical)
   annotator: updated annotations get a proper LAST_MODIFIED_DATE (was set to NULL, which kept them out of the stale-annotation delete)
+  annotator: stale-annotation delete also removes annotations with NULL LAST_MODIFIED_DATE (left over by the bug above); updated dependencies
 
 Nov 3, 2026
   annotator: when a condition name matches two terms on the same ontology branch, only one term is annotated:

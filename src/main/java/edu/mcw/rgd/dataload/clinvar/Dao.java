@@ -752,6 +752,21 @@ public class Dao {
     }
     static ConcurrentHashMap<String, Integer> _annotCache2 = new ConcurrentHashMap<>();
 
+    /**
+     * stale annotations: created by the pipeline, for given aspect, not refreshed in the current run;
+     * that is LAST_MODIFIED_DATE older than the pipeline start, or NULL (older code versions wrote NULL
+     * on annotation update, and such rows were never selected for deletion by 'LAST_MODIFIED_DATE < ?');
+     * every annotation produced in the current run has LAST_MODIFIED_DATE set to the current time
+     */
+    List<Annotation> getStaleAnnotations(int createdBy, Date dt, String aspect) throws Exception {
+        String sql = """
+            SELECT * FROM full_annot
+            WHERE created_by=? AND aspect=?
+              AND (last_modified_date<? OR last_modified_date IS NULL)
+            """;
+        return annotationDAO.executeAnnotationQuery(sql, createdBy, aspect, dt);
+    }
+
     public int deleteObsoleteAnnotations(int createdBy, Date dt, String staleAnnotDeleteThresholdStr, int refRgdId, String dataSource, int origAnnotCount, CounterPool counters, String aspect) throws Exception{
 
         // convert delete-threshold string to number; i.e. '5%' --> '5'
@@ -760,13 +775,20 @@ public class Dao {
         int annotCount = getCountOfAnnotationsByReference(refRgdId, dataSource, aspect);
         int staleAnnotDeleteLimit = (staleAnnotDeleteThresholdPerc * origAnnotCount) / 100;
 
-        List<Annotation> staleAnnots = annotationDAO.getAnnotationsModifiedBeforeTimestamp(createdBy, dt, aspect);
+        List<Annotation> staleAnnots = getStaleAnnotations(createdBy, dt, aspect);
+        int staleAnnotsWithNoDate = 0;
+        for( Annotation ann: staleAnnots ) {
+            if( ann.getLastModifiedDate()==null ) {
+                staleAnnotsWithNoDate++;
+            }
+        }
 
         String ont = aspect.equals("D") ? "RDO" : aspect.equals("H") ? "HPO" : aspect;
 
         logAnnotator.info(ont+" total annotation count: "+Utils.formatThousands(annotCount));
         logAnnotator.info(ont+" stale annotation delete limit ("+staleAnnotDeleteThresholdStr+"): "+Utils.formatThousands(staleAnnotDeleteLimit));
         logAnnotator.info(ont+" stale annotations to be deleted: "+Utils.formatThousands(staleAnnots.size()));
+        logAnnotator.info(ont+"   of which with no LAST_MODIFIED_DATE: "+Utils.formatThousands(staleAnnotsWithNoDate));
 
         int newAnnotCount = annotCount - staleAnnots.size();
         int annotDiffCount = newAnnotCount - origAnnotCount;

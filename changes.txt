@@ -1,6 +1,7 @@
 Dec 29, 2026
-  parser: trait name lists the condition of every RCV of the variant, as "<condition> [<RCV>]" joined with "|"
-    (as in the legacy RCV format); it was one submitter-worded name, often "not provided", tagged with the first RCV
+  parser: trait name lists every condition of every RCV of the variant, as "<condition> [<RCV>]" joined with "|"
+    (it was one submitter-worded name, often "not provided", tagged with the first RCV);
+    submitters' own wording of a condition (e.g. "<GENE>-related condition") is kept as an alias
 
 Dec 2, 2026
   annotator: merged NOTES keep one copy of condition names differing only by case, punctuation or word order

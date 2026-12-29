@@ -250,12 +250,10 @@ public class Parser extends XomAnalyzer {
                     parseXRefs(xrefList, clinVarId);
                 }
 
-                // conditions come from the RCVs, as in the legacy RCV format (one record per RCV):
-                // the first condition of each RCV goes into the trait name as "<condition> [<RCV>]",
-                // the other conditions of that RCV become aliases;
+                // conditions come from the RCVs: every condition of every RCV goes into the trait name
+                // as "<condition> [<RCV>]" (an RCV assessed for "multiple conditions" lists several);
                 // all the trait-name parts are joined with '|', which the annotator splits on
                 List<String> traitNameParts = new ArrayList<>();
-                List<String[]> otherConditions = new ArrayList<>(); // {condition, RCV}
                 Set<String> conditionNamesLc = new HashSet<>();
                 Elements rcvLists = element.getChildElements( "RCVList" );
                 for( int z=0; z<rcvLists.size(); z++ ) {
@@ -268,7 +266,6 @@ public class Parser extends XomAnalyzer {
 
                         // RCV's condition list can be ClassifiedConditionList, OncogenicityConditionList,
                         // or SomaticClinicalImpactConditionList -- accept any *ConditionList child
-                        boolean firstConditionOfRcv = true;
                         Elements rcvKids = el.getChildElements();
                         for( int k=0; k<rcvKids.size(); k++ ) {
                             Element kid = rcvKids.get(k);
@@ -278,14 +275,9 @@ public class Parser extends XomAnalyzer {
                                 String condition = conds.get(f).getValue().trim();
                                 if( condition.isEmpty() ) continue;
                                 conditionNamesLc.add(condition.toLowerCase());
-                                if( firstConditionOfRcv ) {
-                                    String part = Utils.isStringEmpty(rcv) ? condition : condition + " [" + rcv + "]";
-                                    if( !traitNameParts.contains(part) ) {
-                                        traitNameParts.add(part);
-                                    }
-                                    firstConditionOfRcv = false;
-                                } else {
-                                    otherConditions.add(new String[]{condition, rcv});
+                                String part = Utils.isStringEmpty(rcv) ? condition : condition + " [" + rcv + "]";
+                                if( !traitNameParts.contains(part) ) {
+                                    traitNameParts.add(part);
                                 }
                             }
                         }
@@ -432,16 +424,20 @@ public class Parser extends XomAnalyzer {
                     }
                 }
 
-                // fallback, when no RCV lists a condition: the first submitted trait that matched a MedGen preferred name
-                String fallbackTrait = null;
+                // submitters' own wording of the condition (MappingRef="Preferred");
+                // the first one becomes the trait name when no RCV lists a condition
+                List<String> submittedTraits = new ArrayList<>();
                 List<String> medGenNames = new ArrayList<>();
                 Element traitMappingList = element.getFirstChildElement("TraitMappingList");
                 if( traitMappingList!=null ){
                     Elements traitMappings = traitMappingList.getChildElements();
                     for( int t=0; t<traitMappings.size(); t++ ) {
                         Element traitMapping = traitMappings.get(t);
-                        if( fallbackTrait==null && "Preferred".equals(traitMapping.getAttributeValue("MappingRef")) ) {
-                            fallbackTrait = traitMapping.getAttributeValue("MappingValue");
+                        if( "Preferred".equals(traitMapping.getAttributeValue("MappingRef")) ) {
+                            String submittedTrait = traitMapping.getAttributeValue("MappingValue");
+                            if( !Utils.isStringEmpty(submittedTrait) ) {
+                                submittedTraits.add(submittedTrait.trim());
+                            }
                         }
 
                         Elements medGens = traitMapping.getChildElements("MedGen");
@@ -455,7 +451,8 @@ public class Parser extends XomAnalyzer {
                         }
                     }
                 }
-                if( traitNameParts.isEmpty() && !Utils.isStringEmpty(fallbackTrait) ) {
+                if( traitNameParts.isEmpty() && !submittedTraits.isEmpty() ) {
+                    String fallbackTrait = submittedTraits.get(0);
                     traitNameParts.add(clinVarId.isEmpty() ? fallbackTrait : fallbackTrait + " [" + clinVarId + "]");
                     conditionNamesLc.add(fallbackTrait.toLowerCase());
                     GlobalCounters.getInstance().incrementCounter("TRAIT_NAME_FROM_TRAIT_MAPPING", 1);
@@ -464,14 +461,18 @@ public class Parser extends XomAnalyzer {
                     rec.getVarIncoming().setTraitName(joinTraitNameParts(traitNameParts, variationId));
                 }
 
-                // the other conditions of each RCV, and MedGen names not already in the trait name, are made aliases
+                // MedGen names and submitters' wording not already in the trait name are made aliases:
+                // the annotator tries them when a condition of the trait name matches no term
+                // (e.g. submitter's "<GENE>-related condition" vs ClinVar's "<GENE>-related disorder")
                 String traitName = rec.getVarIncoming().getTraitName();
-                for( String[] cond: otherConditions ) {
-                    rec.getAliases().addIncomingAlias(cond[0], cond[1], traitName);
+                for( String name: medGenNames ) {
+                    if( name!=null && !conditionNamesLc.contains(name.trim().toLowerCase()) ) {
+                        rec.getAliases().addIncomingAlias(name, clinVarId, traitName);
+                    }
                 }
-                for( String medGenName: medGenNames ) {
-                    if( medGenName!=null && !conditionNamesLc.contains(medGenName.trim().toLowerCase()) ) {
-                        rec.getAliases().addIncomingAlias(medGenName, clinVarId, traitName);
+                for( String name: submittedTraits ) {
+                    if( !conditionNamesLc.contains(name.toLowerCase()) ) {
+                        rec.getAliases().addIncomingAlias(name, clinVarId, traitName);
                     }
                 }
             }
@@ -753,6 +754,23 @@ public class Parser extends XomAnalyzer {
         return buf.toString();
     }
 
+    /**
+     * @return true if the trait name is empty, or each of its parts is 'not provided' or 'not specified'
+     */
+    static boolean traitNameHasNoCondition(String traitName) {
+        if( Utils.isStringEmpty(traitName) ) {
+            return true;
+        }
+        for( String part: traitName.split("\\|") ) {
+            int pos = part.lastIndexOf(" [RCV");
+            String condition = (pos>=0 ? part.substring(0, pos) : part).trim();
+            if( !condition.equalsIgnoreCase("not provided") && !condition.equalsIgnoreCase("not specified") ) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     public Element parseRecord(Element element) {
 
         if( this.rec !=null ) {
@@ -761,9 +779,7 @@ public class Parser extends XomAnalyzer {
                 if( Utils.defaultString(this.rec.getVarIncoming().getClinicalSignificance()).contains("not provided") ) {
                     GlobalCounters.getInstance().incrementCounter("CLINVAR_ENTRY_CLINICAL_SIGNIFICANCE_NOT_PROVIDED", 1);
                 }
-                else if( this.rec.getVarIncoming().getTraitName()==null ||
-                        this.rec.getVarIncoming().getTraitName().contains("not provided") ||
-                        this.rec.getVarIncoming().getTraitName().contains("not specified") ) {
+                else if( traitNameHasNoCondition(this.rec.getVarIncoming().getTraitName()) ) {
                     GlobalCounters.getInstance().incrementCounter("CLINVAR_ENTRY_CONDITION_NOT_PROVIDED", 1);
                 }
                 else {

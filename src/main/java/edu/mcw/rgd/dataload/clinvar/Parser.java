@@ -7,10 +7,13 @@ import nu.xom.*;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * @author mtutaj
@@ -102,8 +105,9 @@ public class Parser extends XomAnalyzer {
                 String variationId = simpleAllele.getAttributeValue("VariationID");
                 createRecord(alleleId);
 
-                // legacy clinVarId (for xdb_ids.notes, aliases.notes, traitName suffix) was a single
-                // RCV accession; in VCV pick the first RCVAccession to preserve that semantic
+                // legacy clinVarId (for xdb_ids.notes, aliases.notes) was a single RCV accession;
+                // in VCV pick the first RCVAccession to preserve that semantic
+                // (trait-name parts carry their own RCV accessions)
                 String primaryRcv = "";
                 {
                     Element rcvList0 = element.getFirstChildElement("RCVList");
@@ -246,7 +250,13 @@ public class Parser extends XomAnalyzer {
                     parseXRefs(xrefList, clinVarId);
                 }
 
-                String classifiedCondition = null;
+                // conditions come from the RCVs, as in the legacy RCV format (one record per RCV):
+                // the first condition of each RCV goes into the trait name as "<condition> [<RCV>]",
+                // the other conditions of that RCV become aliases;
+                // all the trait-name parts are joined with '|', which the annotator splits on
+                List<String> traitNameParts = new ArrayList<>();
+                List<String[]> otherConditions = new ArrayList<>(); // {condition, RCV}
+                Set<String> conditionNamesLc = new HashSet<>();
                 Elements rcvLists = element.getChildElements( "RCVList" );
                 for( int z=0; z<rcvLists.size(); z++ ) {
                     Element rcvList = rcvLists.get(z);
@@ -258,14 +268,24 @@ public class Parser extends XomAnalyzer {
 
                         // RCV's condition list can be ClassifiedConditionList, OncogenicityConditionList,
                         // or SomaticClinicalImpactConditionList -- accept any *ConditionList child
+                        boolean firstConditionOfRcv = true;
                         Elements rcvKids = el.getChildElements();
                         for( int k=0; k<rcvKids.size(); k++ ) {
                             Element kid = rcvKids.get(k);
                             if( !kid.getLocalName().endsWith("ConditionList") ) continue;
                             Elements conds = kid.getChildElements();
                             for( int f=0; f<conds.size(); f++ ) {
-                                if( classifiedCondition==null ) {
-                                    classifiedCondition = conds.get(f).getValue();
+                                String condition = conds.get(f).getValue().trim();
+                                if( condition.isEmpty() ) continue;
+                                conditionNamesLc.add(condition.toLowerCase());
+                                if( firstConditionOfRcv ) {
+                                    String part = Utils.isStringEmpty(rcv) ? condition : condition + " [" + rcv + "]";
+                                    if( !traitNameParts.contains(part) ) {
+                                        traitNameParts.add(part);
+                                    }
+                                    firstConditionOfRcv = false;
+                                } else {
+                                    otherConditions.add(new String[]{condition, rcv});
                                 }
                             }
                         }
@@ -412,48 +432,47 @@ public class Parser extends XomAnalyzer {
                     }
                 }
 
-                String preferredTrait = null;
-                List<String> traits = new ArrayList<>(); // traits other than preferred
+                // fallback, when no RCV lists a condition: the first submitted trait that matched a MedGen preferred name
+                String fallbackTrait = null;
+                List<String> medGenNames = new ArrayList<>();
                 Element traitMappingList = element.getFirstChildElement("TraitMappingList");
                 if( traitMappingList!=null ){
                     Elements traitMappings = traitMappingList.getChildElements();
                     for( int t=0; t<traitMappings.size(); t++ ) {
                         Element traitMapping = traitMappings.get(t);
-                        String mappingRef = traitMapping.getAttributeValue("MappingRef");
-                        String mappingValue = traitMapping.getAttributeValue("MappingValue");
-                        if( "Preferred".equals(mappingRef) ) {
-                            preferredTrait = mappingValue;
+                        if( fallbackTrait==null && "Preferred".equals(traitMapping.getAttributeValue("MappingRef")) ) {
+                            fallbackTrait = traitMapping.getAttributeValue("MappingValue");
                         }
 
                         Elements medGens = traitMapping.getChildElements("MedGen");
                         for( int m=0; m< medGens.size(); m++ ) {
                             Element medGen = medGens.get(m);
                             String medGenCUI = medGen.getAttributeValue("CUI");
-                            String medGenName = medGen.getAttributeValue("Name");
                             if( medGenCUI != null && !medGenCUI.equals("None") ) {
                                 rec.getXdbIds().addIncomingXdbId(54, medGenCUI, clinVarId); // MedGen xref
                             }
-                            rec.getAliases().addIncomingAlias(medGenName, clinVarId, classifiedCondition);
+                            medGenNames.add(medGen.getAttributeValue("Name"));
                         }
                     }
                 }
-
-                // preferred trait or first trait parsed, becomes the trait name
-                if( preferredTrait==null ) {
-                    preferredTrait = classifiedCondition;
+                if( traitNameParts.isEmpty() && !Utils.isStringEmpty(fallbackTrait) ) {
+                    traitNameParts.add(clinVarId.isEmpty() ? fallbackTrait : fallbackTrait + " [" + clinVarId + "]");
+                    conditionNamesLc.add(fallbackTrait.toLowerCase());
+                    GlobalCounters.getInstance().incrementCounter("TRAIT_NAME_FROM_TRAIT_MAPPING", 1);
                 }
-                if( preferredTrait==null && traits.size()>0 ) {
-                    preferredTrait = traits.remove(0);
-                }
-                if( preferredTrait!=null ) {
-                    // legacy DB stored "<name> [<clinVarId>]"; preserve the suffix
-                    String suffix = clinVarId.isEmpty() ? "" : " [" + clinVarId + "]";
-                    rec.getVarIncoming().setTraitName(preferredTrait + suffix);
+                if( !traitNameParts.isEmpty() ) {
+                    rec.getVarIncoming().setTraitName(joinTraitNameParts(traitNameParts, variationId));
                 }
 
-                // the remaining traits are made aliases
-                for( String trait: traits ) {
-                    rec.getAliases().addIncomingAlias(trait, clinVarId, rec.getVarIncoming().getTraitName());
+                // the other conditions of each RCV, and MedGen names not already in the trait name, are made aliases
+                String traitName = rec.getVarIncoming().getTraitName();
+                for( String[] cond: otherConditions ) {
+                    rec.getAliases().addIncomingAlias(cond[0], cond[1], traitName);
+                }
+                for( String medGenName: medGenNames ) {
+                    if( medGenName!=null && !conditionNamesLc.contains(medGenName.trim().toLowerCase()) ) {
+                        rec.getAliases().addIncomingAlias(medGenName, clinVarId, traitName);
+                    }
                 }
             }
             else if( elName.equals("RecordStatus") ) {
@@ -709,6 +728,29 @@ public class Parser extends XomAnalyzer {
 
         soAccId = qc.getDao().validateSoAccId(soAccId);
         rec.getVarIncoming().setSoAccId(soAccId);
+    }
+
+    /**
+     * join trait-name parts with '|'; the parts that would not fit into CLINVAR.TRAIT_NAME (4000 bytes) are dropped
+     */
+    String joinTraitNameParts(List<String> parts, String variationId) {
+        final int maxBytes = 4000;
+        StringBuilder buf = new StringBuilder();
+        int bytes = 0;
+        for( String part: parts ) {
+            int partBytes = part.getBytes(StandardCharsets.UTF_8).length + (buf.length()>0 ? 1 : 0);
+            if( bytes + partBytes > maxBytes ) {
+                GlobalCounters.getInstance().incrementCounter("TRAIT_NAME_PARTS_DROPPED_OVER_4000_BYTES", 1);
+                logDebug.warn("VariationID="+variationId+": trait name part dropped, over "+maxBytes+" bytes: "+part);
+                continue;
+            }
+            if( buf.length()>0 ) {
+                buf.append('|');
+            }
+            buf.append(part);
+            bytes += partBytes;
+        }
+        return buf.toString();
     }
 
     public Element parseRecord(Element element) {

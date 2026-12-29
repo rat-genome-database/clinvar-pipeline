@@ -1,3 +1,7 @@
+Dec 29, 2026
+  parser: trait name lists the condition of every RCV of the variant, as "<condition> [<RCV>]" joined with "|"
+    (as in the legacy RCV format); it was one submitter-worded name, often "not provided", tagged with the first RCV
+
 Dec 2, 2026
   annotator: merged NOTES keep one copy of condition names differing only by case, punctuation or word order
     (e.g. "TYPE A, 10" / "type A, 10" / "type a, 10"); the kept spelling is picked by a fixed rule (not ALL CAPS, then alphabetical)
